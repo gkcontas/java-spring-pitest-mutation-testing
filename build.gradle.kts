@@ -126,6 +126,9 @@ weakTestTask.configure { finalizedBy(jacocoWeakTestReport) }
 // ---------------------------------------------------------------------------------
 
 val pitMutators = (findProperty("pitMutators") as String?) ?: "DEFAULTS"
+// -PpitScope=all mutates the whole application and runs the integration tests under
+// PIT too. Not a gate: it exists to measure why the gate is scoped to the engine.
+val pitWholeApp = findProperty("pitScope") == "all"
 val toolchainJava = javaToolchains.launcherFor {
     languageVersion = JavaLanguageVersion.of(21)
 }.map { it.executablePath }
@@ -133,12 +136,13 @@ val toolchainJava = javaToolchains.launcherFor {
 pitest {
     pitestVersion = "1.30.2"
     junit5PluginVersion = "1.2.3"
-    targetClasses = setOf(engineClasses)
-    targetTests = setOf(engineTests)
-    // Integration tests boot Spring and a Postgres container: run under PIT they would
-    // be restarted in every minion and multiply the cost by orders of magnitude for
-    // code the engine tests already cover.
-    excludedTestClasses = setOf("*IntegrationTest")
+    targetClasses = setOf(if (pitWholeApp) "com.gkcontas.pricing.*" else engineClasses)
+    targetTests = setOf(if (pitWholeApp) "com.gkcontas.pricing.*Test" else engineTests)
+    // Integration tests boot Spring and a Postgres container: run under PIT they are
+    // restarted in every minion and multiply the cost for code the engine tests
+    // already cover.
+    excludedTestClasses = if (pitWholeApp) emptySet() else setOf("*IntegrationTest")
+    excludedClasses = setOf("com.gkcontas.pricing.PricingApplication")
     mutators = setOf(pitMutators)
     threads = 4
     outputFormats = setOf("HTML", "XML", "CSV")
@@ -147,13 +151,13 @@ pitest {
     // Minions are forked with this JVM. Without it they inherit the Gradle daemon's
     // java, which on this machine cannot load classes compiled for 21.
     jvmPath = layout.file(toolchainJava.map { it.asFile })
-    // Off by default: CI starts from `clean`, so the history would only make local
-    // runs disagree with CI. Turned on explicitly to measure what it saves.
-    enableDefaultIncrementalAnalysis = providers.gradleProperty("pitIncremental").isPresent
+    // No enableDefaultIncrementalAnalysis: since PIT 1.2x the history store is part of
+    // the commercial Arcmutate plugins, and turning it on with open-source PIT aborts
+    // the run ("no history plugin has been installed").
     // Below the current score with room for one equivalent mutant per ~20, not 100:
     // equivalent mutants cannot be killed, and a 100% gate pushes people to bend the
     // code around the tool instead of testing it.
-    mutationThreshold = 95
+    mutationThreshold = if (pitWholeApp) 0 else 95
 }
 
 tasks.check {
