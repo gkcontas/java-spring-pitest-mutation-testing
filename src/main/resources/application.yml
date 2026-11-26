@@ -1,0 +1,17 @@
+spring:
+  application:
+    name: mutation-testing-pricing
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/pricing}
+    username: ${DB_USER:pricing}
+    password: ${DB_PASSWORD:pricing}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
