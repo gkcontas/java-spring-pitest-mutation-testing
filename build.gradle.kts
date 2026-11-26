@@ -3,6 +3,7 @@ plugins {
     id("org.springframework.boot") version "3.5.3"
     id("io.spring.dependency-management") version "1.1.7"
     jacoco
+    id("info.solidsoft.pitest") version "1.19.0"
 }
 
 group = "com.gkcontas"
@@ -119,3 +120,79 @@ val jacocoWeakTestReport = tasks.register<JacocoReport>("jacocoWeakTestReport") 
 }
 
 weakTestTask.configure { finalizedBy(jacocoWeakTestReport) }
+
+// ---------------------------------------------------------------------------------
+// PIT. The gate runs on the strong suite as part of `check`.
+// ---------------------------------------------------------------------------------
+
+val pitMutators = (findProperty("pitMutators") as String?) ?: "DEFAULTS"
+val toolchainJava = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(21)
+}.map { it.executablePath }
+
+pitest {
+    pitestVersion = "1.30.2"
+    junit5PluginVersion = "1.2.3"
+    targetClasses = setOf(engineClasses)
+    targetTests = setOf(engineTests)
+    // Integration tests boot Spring and a Postgres container: run under PIT they would
+    // be restarted in every minion and multiply the cost by orders of magnitude for
+    // code the engine tests already cover.
+    excludedTestClasses = setOf("*IntegrationTest")
+    mutators = setOf(pitMutators)
+    threads = 4
+    outputFormats = setOf("HTML", "XML", "CSV")
+    timestampedReports = false
+    exportLineCoverage = true
+    // Minions are forked with this JVM. Without it they inherit the Gradle daemon's
+    // java, which on this machine cannot load classes compiled for 21.
+    jvmPath = layout.file(toolchainJava.map { it.asFile })
+    // Off by default: CI starts from `clean`, so the history would only make local
+    // runs disagree with CI. Turned on explicitly to measure what it saves.
+    enableDefaultIncrementalAnalysis = providers.gradleProperty("pitIncremental").isPresent
+    // Below the current score with room for one equivalent mutant per ~20, not 100:
+    // equivalent mutants cannot be killed, and a 100% gate pushes people to bend the
+    // code around the tool instead of testing it.
+    mutationThreshold = 95
+}
+
+tasks.check {
+    dependsOn(tasks.named("pitest"))
+}
+
+// The weak suite through PIT's command line, same scope and mutators, no threshold:
+// it exists to be compared, not to gate anything.
+val pitestRuntime by configurations.creating
+dependencies {
+    pitestRuntime("org.pitest:pitest-command-line:1.30.2")
+    pitestRuntime("org.pitest:pitest-junit5-plugin:1.2.3")
+}
+
+tasks.register<JavaExec>("pitestWeak") {
+    description = "Mutation testing of the engine against the weak suite."
+    group = "verification"
+    dependsOn(tasks.named("weakTestClasses"))
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+    mainClass = "org.pitest.mutationtest.commandline.MutationCoverageReport"
+    classpath = pitestRuntime + weakTest.runtimeClasspath
+    val reportDir = layout.buildDirectory.dir("reports/pitest-weak")
+    inputs.property("mutators", pitMutators)
+    inputs.files(sourceSets.main.get().output.classesDirs)
+    outputs.dir(reportDir)
+    argumentProviders.add(CommandLineArgumentProvider {
+        listOf(
+            "--targetClasses", engineClasses,
+            "--targetTests", engineTests,
+            "--sourceDirs", sourceSets.main.get().java.srcDirs.joinToString(","),
+            // Without it PIT looks for target classes on the whole classpath, and the
+            // engine.* glob also matches the test classes living in the same package:
+            // it would mutate the tests themselves and inflate every number.
+            "--mutableCodePaths", sourceSets.main.get().output.classesDirs.joinToString(","),
+            "--reportDir", reportDir.get().asFile.absolutePath,
+            "--mutators", pitMutators,
+            "--threads", "4",
+            "--outputFormats", "HTML,XML,CSV",
+            "--timestampedReports", "false",
+        )
+    })
+}
