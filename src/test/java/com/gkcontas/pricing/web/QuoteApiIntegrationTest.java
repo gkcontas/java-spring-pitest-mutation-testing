@@ -11,7 +11,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
 class QuoteApiIntegrationTest extends IntegrationTestBase {
@@ -106,11 +109,29 @@ class QuoteApiIntegrationTest extends IntegrationTestBase {
                         + "items[0].unitPrice: unitPrice must not be negative");
     }
 
+    // Asserting the status alone let a handler that returned no body at all pass.
     @Test
-    void unknownQuotesAnswer404() {
-        var missing = rest.getForEntity("/quotes/" + UUID.randomUUID(), Map.class);
+    void unknownQuotesAndCouponsAnswer404WithACode() {
+        var quote = rest.getForEntity("/quotes/" + UUID.randomUUID(), Map.class);
+        var coupon = rest.getForEntity("/coupons/NOPE", Map.class);
 
-        assertThat(missing.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(quote.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(quote.getBody()).containsEntry("code", "NOT_FOUND");
+        assertThat(coupon.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(coupon.getBody()).containsEntry("code", "NOT_FOUND")
+                .containsEntry("message", "coupon NOPE does not exist");
+    }
+
+    @Test
+    void malformedJsonAnswers400() {
+        var headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+
+        var response = rest.postForEntity("/quotes",
+                new HttpEntity<>("{\"customerTier\": \"PLATINUM\"", headers), Map.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getBody()).containsEntry("code", "BAD_REQUEST");
     }
 
     @Test
@@ -122,5 +143,6 @@ class QuoteApiIntegrationTest extends IntegrationTestBase {
                 "validUntil", LocalDate.now().plusDays(10).toString(), "maxRedemptions", 5), Map.class);
 
         assertThat(again.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(again.getBody()).containsEntry("code", "COUPON_ALREADY_EXISTS");
     }
 }
